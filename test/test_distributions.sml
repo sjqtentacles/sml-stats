@@ -135,6 +135,130 @@ struct
                 in loop (m - 1, s', acc + real k) end
           val avg = loop (nDraws, seeded 0w8888, 0.0) / real nDraws
         in checkApproxTol 0.06 "Poisson sample mean ~ lambda = 4" (4.0, avg) end
+
+      (* reference values: exact log-gamma sums in mpmath at 40 digits *)
+      val () = Harness.section "Binomial: large n"
+      val b2000 : S.Binomial.param = { n = 2000, p = 0.5 }
+      val () = checkRel 1E~9 "n = 1000, pdf(500)"
+                 (0.0252250181783608, S.Binomial.pdf { n = 1000, p = 0.5 } 500)
+      val () = checkRel 1E~9 "n = 1000, cdf(480)"
+                 (0.1087241466020705, S.Binomial.cdf { n = 1000, p = 0.5 } 480)
+      val () = checkRel 1E~9 "n = 2000, pdf(1000)"
+                 (0.01783901114585432, S.Binomial.pdf b2000 1000)
+      val () = checkRel 1E~9 "n = 2000, cdf(1000)"
+                 (0.5089195055729272, S.Binomial.cdf b2000 1000)
+      val () = checkRel 1E~9 "n = 2000, cdf(1050)"
+                 (0.9880525473354766, S.Binomial.cdf b2000 1050)
+      val () = checkRel 1E~9 "n = 2000, p = 0.1, pdf(150)"
+                 (1.806334659509479E~5, S.Binomial.pdf { n = 2000, p = 0.1 } 150)
+      val () = checkRel 1E~9 "n = 2000, p = 0.1, cdf(150)"
+                 (6.377916599140862E~5, S.Binomial.cdf { n = 2000, p = 0.1 } 150)
+      val () = checkRel 1E~7 "n = 1e6, pdf(500000)"
+                 (7.978843613317501E~4, S.Binomial.pdf { n = 1000000, p = 0.5 } 500000)
+      val () = checkRel 1E~7 "n = 1e6, cdf(499000)"
+                 (0.02280414993269104, S.Binomial.cdf { n = 1000000, p = 0.5 } 499000)
+      (* the two ways of computing the pdf meet at n = 500:
+         P_501(k) = p P_500(k-1) + (1-p) P_500(k) *)
+      val () = checkRel 1E~10 "n = 501 follows from n = 500"
+                 (0.3 * S.Binomial.pdf { n = 500, p = 0.3 } 149
+                  + 0.7 * S.Binomial.pdf { n = 500, p = 0.3 } 150,
+                  S.Binomial.pdf { n = 501, p = 0.3 } 150)
+      val () = List.app
+        (fn n =>
+           let val nm = "n = " ^ Int.toString n
+           in checkApprox (nm ^ ", p = 0: pdf(0)") (1.0, S.Binomial.pdf { n = n, p = 0.0 } 0);
+              checkApprox (nm ^ ", p = 0: pdf(1)") (0.0, S.Binomial.pdf { n = n, p = 0.0 } 1);
+              checkApprox (nm ^ ", p = 0: cdf(0)") (1.0, S.Binomial.cdf { n = n, p = 0.0 } 0);
+              checkApprox (nm ^ ", p = 1: pdf(n)") (1.0, S.Binomial.pdf { n = n, p = 1.0 } n);
+              checkApprox (nm ^ ", p = 1: cdf(n-1)")
+                (0.0, S.Binomial.cdf { n = n, p = 1.0 } (n - 1))
+           end) [10, 2000]
+
+      val () = Harness.section "cdf stays within [0,1] and increases"
+      fun proper cdf top =
+        let fun go (k, prev) =
+              k > top orelse
+              let val c = cdf k in prev <= c andalso c <= 1.0 andalso go (k + 1, c) end
+        in go (0, 0.0) end
+      val () = Harness.check "Binom(50,.1)" (proper (S.Binomial.cdf { n = 50, p = 0.1 }) 50)
+      val () = Harness.check "Poisson(50)" (proper (S.Poisson.cdf { lambda = 50.0 }) 400)
+      val () = checkRel 1E~9 "Poisson(50) cdf(60)"
+                 (0.9278398201867431, S.Poisson.cdf { lambda = 50.0 } 60)
+      val () = checkRel 1E~9 "Poisson(50) cdf(20)"
+                 (1.235187221871002E~6, S.Poisson.cdf { lambda = 50.0 } 20)
+      val () = checkRel 1E~7 "Poisson(1e5) cdf(100000)"
+                 (0.5008410430993401, S.Poisson.cdf { lambda = 1E5 } 100000)
+
+      val () = Harness.section "Poisson sampler: mean and variance within 4 standard errors"
+      val () = List.app
+        (fn (name, lambda) =>
+           let
+             val nDraws = 4000
+             fun loop (0, _, s1, s2) = (s1 / real nDraws, s2 / real nDraws)
+               | loop (m, s, s1, s2) =
+                   let
+                     val (k, s') = S.Poisson.sample { lambda = lambda } s
+                     val d = real k - lambda
+                   in loop (m - 1, s', s1 + d, s2 + d * d) end
+             val (bias, spread) = loop (nDraws, seeded 0w42, 0.0, 0.0)
+             val n = real nDraws
+           in
+             Harness.check ("mean, lambda = " ^ name)
+               (Real.abs bias <= 4.0 * Math.sqrt (lambda / n));
+             Harness.check ("variance, lambda = " ^ name)
+               (Real.abs (spread / lambda - 1.0)
+                <= 4.0 * Math.sqrt ((2.0 + 1.0 / lambda) / n))
+           end)
+        [("0.5", 0.5), ("10", 10.0), ("499", 499.0), ("500", 500.0),
+         ("1000", 1000.0), ("1e6", 1E6)]
+
+      val () = Harness.section "parameters outside the domain"
+      val s0 = seeded 0w1
+      val () = List.app
+        (fn (name, sigma) =>
+           let val par = { mu = 0.0, sigma = sigma }
+           in checkBadParam ("Normal pdf, sigma = " ^ name) (fn () => S.Normal.pdf par 0.0);
+              checkBadParam ("Normal cdf, sigma = " ^ name) (fn () => S.Normal.cdf par 0.0);
+              checkBadParam ("Normal sample, sigma = " ^ name) (fn () => S.Normal.sample par s0)
+           end) [("0", 0.0), ("-1", ~1.0), ("nan", nan)]
+      val () = List.app
+        (fn (name, mu) =>
+           let val par = { mu = mu, sigma = 1.0 }
+           in checkBadParam ("Normal pdf, mu = " ^ name) (fn () => S.Normal.pdf par 0.0);
+              checkBadParam ("Normal cdf, mu = " ^ name) (fn () => S.Normal.cdf par 0.0);
+              checkBadParam ("Normal sample, mu = " ^ name) (fn () => S.Normal.sample par s0)
+           end) [("nan", nan), ("inf", Real.posInf)]
+      val () = List.app
+        (fn (name, par) =>
+           ( checkBadParam ("Binomial pdf, " ^ name) (fn () => S.Binomial.pdf par 0)
+           ; checkBadParam ("Binomial cdf, " ^ name) (fn () => S.Binomial.cdf par 0) ))
+        [("n = -1", { n = ~1, p = 0.5 }), ("p = -0.1", { n = 5, p = ~0.1 }),
+         ("p = 1.1", { n = 5, p = 1.1 }), ("p = nan", { n = 5, p = nan })]
+      val () = List.app
+        (fn (name, lambda) =>
+           ( checkBadParam ("Poisson pdf, lambda = " ^ name)
+               (fn () => S.Poisson.pdf { lambda = lambda } 0)
+           ; checkBadParam ("Poisson cdf, lambda = " ^ name)
+               (fn () => S.Poisson.cdf { lambda = lambda } 0) ))
+        [("0", 0.0), ("-1", ~1.0), ("nan", nan), ("inf", Real.posInf)]
+      val () = Harness.checkInt "Binomial sample, n = 0"
+                 (0, #1 (S.Binomial.sample { n = 0, p = 0.5 } s0))
+      val () = checkBadParam "Binomial sample, p = 1.1"
+                 (fn () => S.Binomial.sample { n = 5, p = 1.1 } s0)
+      (* a draw near 2^31 raised Overflow on MLton only *)
+      val () = Harness.check "Poisson sample, lambda = 2.147e9"
+                 (Real.abs (real (#1 (S.Poisson.sample { lambda = 2.147E9 } s0)) - 2.147E9)
+                  <= 10.0 * Math.sqrt 2.147E9)
+      val () = List.app
+        (fn (name, lambda) =>
+           checkBadParam ("Poisson sample, lambda = " ^ name)
+             (fn () => S.Poisson.sample { lambda = lambda } s0))
+        [("2147483648", 2147483648.0), ("1e10", 1E10)]
+      (* last: without the checks these two never return *)
+      val () = checkBadParam "Binomial sample, n = -1"
+                 (fn () => S.Binomial.sample { n = ~1, p = 0.5 } s0)
+      val () = checkBadParam "Poisson sample, lambda = nan"
+                 (fn () => S.Poisson.sample { lambda = nan } s0)
     in
       ()
     end

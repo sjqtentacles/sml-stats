@@ -50,6 +50,12 @@ struct
                  (0.05, chiP (5.991, 3))
       val () = checkApproxTol pTol "Q tail at 7.815, df 3 ~ 0.05"
                  (0.05, chiP (7.815, 4))
+
+      val () = Harness.section "chi-square parameters"
+      val () = checkBadParam "expected count 0"
+                 (fn () => S.chiSquareTest ([5.0, 5.0], [10.0, 0.0]))
+      val () = checkBadParam "expected count -1"
+                 (fn () => S.chiSquareTest ([5.0, 5.0], [11.0, ~1.0]))
     in
       ()
     end
