@@ -5,12 +5,8 @@
 
    Everything is Basis-library `real`/`int` arithmetic threaded through pure
    helpers, so results are deterministic and identical under MLton and
-   Poly/ML. The only non-elementary pieces are:
-     - `erf` via the Abramowitz & Stegun 7.1.26 rational approximation, used by
-       the normal cdf (|error| < 1.5e-7);
-     - `gammaln` (Lanczos) + the regularized incomplete beta `betai`
-       (Numerical Recipes continued fraction), used by the Student-t cdf and
-       the t-test p-values. *)
+   Poly/ML. The special functions (erfc, log-gamma, the regularized incomplete
+   gamma and beta) come from the vendored sml-specfun. *)
 
 functor StatsFn (R : RANDOM) :> STATS where type rng = R.state =
 struct
@@ -105,107 +101,6 @@ struct
 
   fun median xs = quantile 0.5 xs
 
-  (* ---- special functions ---- *)
-
-  (* erf via Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7). *)
-  fun erf x =
-    let
-      val sign = if x < 0.0 then ~1.0 else 1.0
-      val ax = Real.abs x
-      val t = 1.0 / (1.0 + 0.3275911 * ax)
-      val poly =
-        ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
-          - 0.284496736) * t + 0.254829592) * t
-      val y = 1.0 - poly * Math.exp (~(ax * ax))
-    in
-      sign * y
-    end
-
-  (* Lanczos log-gamma, g = 7, n = 9 coefficients. *)
-  local
-    val g = 7.0
-    val c =
-      [ 0.99999999999980993,
-        676.5203681218851,
-        ~1259.1392167224028,
-        771.32342877765313,
-        ~176.61502916214059,
-        12.507343278686905,
-        ~0.13857109526572012,
-        9.9843695780195716E~6,
-        1.5056327351493116E~7 ]
-  in
-    fun gammaln z0 =
-      let
-        val z = z0 - 1.0
-        val (a, _) =
-          List.foldl
-            (fn (ci, (acc, i)) =>
-               if i = 0 then (ci, 1)
-               else (acc + ci / (z + real i), i + 1))
-            (0.0, 0) c
-        val tt = z + g + 0.5
-      in
-        0.5 * Math.ln (2.0 * pi) + (z + 0.5) * Math.ln tt - tt + Math.ln a
-      end
-  end
-
-  (* Continued fraction for the incomplete beta (Numerical Recipes betacf). *)
-  fun betacf (a, b, x) =
-    let
-      val maxIt = 200
-      val epsCf = 3.0E~12
-      val fpmin = 1.0E~300
-      val qab = a + b
-      val qap = a + 1.0
-      val qam = a - 1.0
-      fun guard d = if Real.abs d < fpmin then fpmin else d
-      fun loop (m, c, d, h) =
-        if m > maxIt then h
-        else
-          let
-            val rm = real m
-            (* even step *)
-            val aa1 = rm * (b - rm) * x / ((qam + 2.0 * rm) * (a + 2.0 * rm))
-            val d1 = guard (1.0 + aa1 * d)
-            val c1 = guard (1.0 + aa1 / c)
-            val d1' = 1.0 / d1
-            val h1 = h * d1' * c1
-            (* odd step *)
-            val aa2 =
-              ~((a + rm) * (qab + rm) * x
-                / ((a + 2.0 * rm) * (qap + 2.0 * rm)))
-            val d2 = guard (1.0 + aa2 * d1')
-            val c2 = guard (1.0 + aa2 / c1)
-            val d2' = 1.0 / d2
-            val del = d2' * c2
-            val h2 = h1 * del
-          in
-            if Real.abs (del - 1.0) < epsCf then h2
-            else loop (m + 1, c2, d2', h2)
-          end
-      val d0 = guard (1.0 - qab * x / qap)
-      val d0' = 1.0 / d0
-    in
-      loop (1, 1.0, d0', d0')
-    end
-
-  (* Regularized incomplete beta I_x(a,b). *)
-  fun betai (a, b, x) =
-    if x <= 0.0 then 0.0
-    else if x >= 1.0 then 1.0
-    else
-      let
-        val bt =
-          Math.exp
-            (gammaln (a + b) - gammaln a - gammaln b
-             + a * Math.ln x + b * Math.ln (1.0 - x))
-      in
-        if x < (a + 1.0) / (a + b + 2.0)
-        then bt * betacf (a, b, x) / a
-        else 1.0 - bt * betacf (b, a, 1.0 - x) / b
-      end
-
   (* ---- distributions ---- *)
 
   (* P(X <= k) for a mass function that rises up to its mean and falls after
@@ -241,7 +136,8 @@ struct
 
     fun cdf (par as { mu, sigma }) x =
       ( check par
-      ; 0.5 * (1.0 + erf ((x - mu) / (sigma * Math.sqrt 2.0))) )
+      (* erfc, not 1 + erf, which cancels in the lower tail *)
+      ; 0.5 * Specfun.erfc ((mu - x) / (sigma * Math.sqrt 2.0)) )
 
     (* Box-Muller: two uniforms -> one standard normal. *)
     fun sample (par as { mu, sigma }) s =
@@ -325,7 +221,8 @@ struct
 
     fun mass { lambda } k =
       if k < 0 then 0.0
-      else Math.exp (~lambda + real k * Math.ln lambda - gammaln (real k + 1.0))
+      else Math.exp (~lambda + real k * Math.ln lambda
+                     - Specfun.lgamma (real k + 1.0))
 
     fun pdf par k = (check par; mass par k)
 
@@ -519,20 +416,34 @@ struct
 
   (* ---- Student's t ---- *)
 
-  (* CDF via the incomplete beta: with x = df/(df+t^2),
-       ib = I_x(df/2, 1/2) = P(|T| >= |t|)  (the two-tailed tail mass).
-     Then cdf(t) = 1 - ib/2 for t > 0, and ib/2 for t <= 0. *)
+  (* Two-tailed mass P(|T| >= |t|), by the incomplete beta:
+       I_x(df/2, 1/2)  with  x = df/(df+t^2),   or
+       1 - I_y(1/2, df/2)  with  y = t^2/(df+t^2) = 1 - x.
+     For large df, x rounds to a number next to 1 and only y holds the digits
+     of t: the first form has a relative error of about df/2 roundings, the
+     second one of 1/tail, so take the better one.  From df = 1E15 on the
+     distribution is the normal one to within about t^4/(4 df). *)
+  fun twoTailedP (t, df) =
+    let val t2 = t * t
+    in
+      if df >= 1E15 then Specfun.erfc (Real.abs t / Math.sqrt 2.0)
+      else if Real.== (t2, Real.posInf) then 0.0
+      else
+        let val inner = Specfun.betaInc (0.5, df / 2.0, t2 / (df + t2))
+        in
+          if (1.0 - inner) * df > 1.0 then 1.0 - inner
+          else Specfun.betaInc (df / 2.0, 0.5, df / (df + t2))
+        end
+    end
+
+  (* cdf(t) = 1 - tail/2 for t > 0, and tail/2 for t <= 0. *)
   fun studentTCdf { t, df } =
     let
       val () = require (df > 0.0, "studentTCdf: df must be > 0")
-      val x = df / (df + t * t)
-      val ib = betai (df / 2.0, 0.5, x)
+      val tail = twoTailedP (t, df)
     in
-      if t > 0.0 then 1.0 - 0.5 * ib else 0.5 * ib
+      if t > 0.0 then 1.0 - 0.5 * tail else 0.5 * tail
     end
-
-  (* Two-tailed p-value for a t statistic: I_x(df/2, 1/2), x = df/(df+t^2). *)
-  fun twoTailedP (t, df) = betai (df / 2.0, 0.5, df / (df + t * t))
 
   fun tTestOne { data, mu0 } =
     let

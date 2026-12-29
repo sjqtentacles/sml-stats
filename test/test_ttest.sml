@@ -35,6 +35,25 @@ struct
                  (S.studentTCdf { t = 1.0, df = 8.0 }
                   < S.studentTCdf { t = 2.0, df = 8.0 })
 
+      (* reference values: mpmath at 40 digits *)
+      val () = Harness.section "studentTCdf accuracy"
+      val () = checkRel 1E~11 "t = -1, df = 2" (0.21132486540518712, S.studentTCdf { t = ~1.0, df = 2.0 })
+      val () = checkRel 1E~11 "t = -3, df = 10" (0.0066718275112847886, S.studentTCdf { t = ~3.0, df = 10.0 })
+      val () = checkRel 1E~11 "t = -40, df = 30" (6.8630225972032014E~28, S.studentTCdf { t = ~40.0, df = 30.0 })
+      val () = checkRel 1E~11 "t = -8, df = 50" (8.3164830141606918E~11, S.studentTCdf { t = ~8.0, df = 50.0 })
+      val () = checkRel 1E~11 "t = 1.5, df = 4" (0.896, S.studentTCdf { t = 1.5, df = 4.0 })
+      val () = checkRel 1E~11 "t = -0.01, df = 100" (0.49602060511721425, S.studentTCdf { t = ~0.01, df = 100.0 })
+      val () = checkRel 1E~11 "t = -2.5, df = 0.5" (0.20048526452664659, S.studentTCdf { t = ~2.5, df = 0.5 })
+      (* df/(df+t^2) rounds to 1 here; the value is the normal cdf's *)
+      val () = checkApproxTol 1E~5 "t = 0.001, df = 1e12"
+                 (0.50039894221391106, S.studentTCdf { t = 0.001, df = 1E12 })
+      val () = checkRel 1E~12 "t = -1, df = inf is the normal cdf"
+                 (0.15865525393145705, S.studentTCdf { t = ~1.0, df = Real.posInf })
+      val () = checkRel 1E~12 "t = -5, df = 1e20 is the normal cdf"
+                 (2.8665157187919391E~7, S.studentTCdf { t = ~5.0, df = 1E20 })
+      val () = checkApprox "t = 1e200" (1.0, S.studentTCdf { t = 1E200, df = 3.0 })
+      val () = checkApprox "t = -1e200" (0.0, S.studentTCdf { t = ~1E200, df = 3.0 })
+
       val () = Harness.section "one-sample t-test"
       (* data = [1..5], mu0 = 3 = mean -> t = 0, p = 1 *)
       val r0 = S.tTestOne { data = [1.0,2.0,3.0,4.0,5.0], mu0 = 3.0 }

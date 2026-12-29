@@ -20,8 +20,8 @@
        (divide by n).
      - `quantile q xs` uses the linear-interpolation method (R/NumPy "type 7":
        h = (n-1)*q), so `quantile 0.5` agrees with `median`.
-     - `Normal.cdf` uses the Abramowitz & Stegun 7.1.26 `erf` approximation
-       (|error| < 1.5e-7).
+     - `Normal.cdf` goes through `erfc`, so the far lower tail keeps its
+       relative accuracy.
      - `studentTCdf`/the t-test p-values use the regularized incomplete beta
        function, so they match published t-tables. *)
 

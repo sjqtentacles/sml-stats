@@ -14,7 +14,7 @@ dependencies, and **deterministic**, byte-identically under both
 
 ## Status
 
-- 294 assertions, green on MLton and Poly/ML.
+- 329 assertions, green on MLton and Poly/ML.
 - Basis-library + vendored `sml-prng` and `sml-specfun` only; deterministic
   across compilers.
 - Vendors `sml-prng` and `sml-specfun` (Layout B), so the repo builds
@@ -143,8 +143,8 @@ default `structure Stats = StatsFn (SplitMix64)`, so its `rng` is
   statistics; `variancePop`/`stddevPop` divide by `n`.
 - `quantile q xs` uses the R/NumPy **type-7** linear-interpolation rule
   (`h = (n-1)·q`), so `quantile 0.5 = median`.
-- `Normal.cdf` uses the Abramowitz & Stegun 7.1.26 `erf` approximation
-  (|error| < 1.5e-7).
+- `Normal.cdf` goes through sml-specfun's `erfc`, so it is accurate to about
+  1e-13, also relative to its size in the far lower tail.
 - `Empty` is also raised where there is nothing to divide by: `pearson`,
   `spearman`, `linregress` (constant x), `fTest` (constant b) and both t-tests on
   constant data. `BadParam` is raised for `mu` not finite, `sigma <= 0`, `n < 0`, `p` or `q`
@@ -157,7 +157,7 @@ default `structure Stats = StatsFn (SplitMix64)`, so its `rng` is
 - `Poisson.sample` uses Knuth's product method below `lambda = 500` and
   Hörmann's PTRS transformed rejection from there on.
 - `studentTCdf` and the t-test p-values use the regularized incomplete beta
-  function (`gammaln` + a Numerical-Recipes continued fraction), matching
+  function of sml-specfun, matching
   published t-tables; the reported p-values are **two-tailed**.
 - `correlation` is an alias for `pearson`; `spearman` is Pearson's r on the
   **average** ranks of each sample (tied values share their mean rank).
