@@ -17,15 +17,22 @@ sig
      fractions / Newton refinement) drive to. *)
   val eps : real
 
+  (* Raised by gammaIncP, gammaIncQ and betaInc if an expansion has not reached
+     `eps` within a step limit that grows with the square root of the shape
+     parameters, up to 1E8 steps.  Shapes past about 1E14 can get there. *)
+  exception NoConvergence
+
   (* --- Gamma family -------------------------------------------------- *)
 
   (* Euler gamma function  G(x).  Defined for all reals except the
-     non-positive integers (poles), via the Lanczos approximation with
-     the reflection formula for x < 1/2. *)
+     non-positive integers (poles), where it raises Domain, via the Lanczos
+     approximation with the reflection formula for x < 1/2.  Infinite above
+     about 171.62. *)
   val gamma : real -> real
 
   (* Natural log of |G(x)|.  Numerically stable for large arguments where
-     `gamma` itself overflows (e.g. lgamma 100 = ln 99!). *)
+     `gamma` itself overflows (e.g. lgamma 200 = ln 199!).  +infinity at the
+     non-positive integers. *)
   val lgamma : real -> real
 
   (* Beta function  B(a,b) = G(a)G(b)/G(a+b),  and its natural log. *)
