@@ -14,7 +14,7 @@ dependencies, and **deterministic**, byte-identically under both
 
 ## Status
 
-- 329 assertions, green on MLton and Poly/ML.
+- 330 assertions, green on MLton and Poly/ML.
 - Basis-library + vendored `sml-prng` and `sml-specfun` only; deterministic
   across compilers.
 - Vendors `sml-prng` and `sml-specfun` (Layout B), so the repo builds

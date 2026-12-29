@@ -284,6 +284,11 @@ struct
            checkBadParam ("Poisson sample, lambda = " ^ name)
              (fn () => S.Poisson.sample { lambda = lambda } s0))
         [("2147483648", 2147483648.0), ("1e10", 1E10)]
+      (* 0.5398278372760267 from mpmath's betainc at 40 digits; an incomplete
+         beta that loses digits for large shapes gave 0.53982752 *)
+      val () = Harness.check "studentTCdf at t = 0.1, df = 1e10"
+                 (Real.abs (S.studentTCdf { t = 0.1, df = 1E10 } - 0.5398278372760267)
+                  <= 1E~12)
       (* last: without the checks these two never return *)
       val () = checkBadParam "Binomial sample, n = -1"
                  (fn () => S.Binomial.sample { n = ~1, p = 0.5 } s0)
