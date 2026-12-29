@@ -55,6 +55,11 @@ struct
       val () = Harness.checkRaises "mean [] raises" (fn () => S.mean [])
       val () = Harness.checkRaises "median [] raises" (fn () => S.median [])
       val () = Harness.checkRaises "variance [] raises" (fn () => S.variance [])
+      val () = checkBadParam "quantile -0.1" (fn () => S.quantile (~0.1) [1.0, 2.0])
+      val () = checkBadParam "quantile 1.1" (fn () => S.quantile 1.1 [1.0, 2.0])
+      val () = checkBadParam "quantile nan" (fn () => S.quantile nan [1.0, 2.0])
+      val () = checkApprox "quantile 0" (1.0, S.quantile 0.0 [2.0, 1.0])
+      val () = checkApprox "quantile 1" (2.0, S.quantile 1.0 [2.0, 1.0])
     in
       ()
     end

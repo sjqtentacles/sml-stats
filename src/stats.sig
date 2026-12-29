@@ -30,8 +30,13 @@ sig
   (* Generator state of the underlying `sml-prng` instance. *)
   type rng
 
-  (* Raised by the descriptive statistics on an empty input. *)
+  (* Raised on data a statistic is undefined for: an empty input, too few
+     points, lists of different lengths, or zero variance. *)
   exception Empty
+
+  (* Raised when a parameter is outside the domain stated for it below; NaN is
+     outside every such domain. *)
+  exception BadParam of string
 
   (* ---- descriptive statistics (input lists must be non-empty) ---- *)
   val sum         : real list -> real
@@ -41,7 +46,7 @@ sig
   val stddev      : real list -> real   (* sqrt variance      *)
   val stddevPop   : real list -> real   (* sqrt variancePop   *)
   val median      : real list -> real
-  (* `quantile q xs`, q in [0,1], linear interpolation (type 7). *)
+  (* `quantile q xs`, q in [0,1] (else BadParam), linear interpolation (type 7). *)
   val quantile    : real -> real list -> real
   val minimum     : real list -> real
   val maximum     : real list -> real
@@ -50,7 +55,7 @@ sig
 
   structure Normal :
   sig
-    type param = { mu : real, sigma : real }     (* sigma > 0 *)
+    type param = { mu : real, sigma : real }     (* mu finite, sigma > 0 *)
     val pdf    : param -> real -> real
     val cdf    : param -> real -> real
     (* Box-Muller draw. *)
@@ -68,10 +73,11 @@ sig
 
   structure Poisson :
   sig
-    type param = { lambda : real }               (* lambda > 0 *)
+    type param = { lambda : real }               (* lambda > 0, finite *)
     val pdf    : param -> int -> real             (* P(X = k)   *)
     val cdf    : param -> int -> real             (* P(X <= k)  *)
-    (* Knuth's multiplicative algorithm. *)
+    (* Knuth's multiplicative algorithm; Hormann's PTRS from lambda = 500.
+       BadParam above lambda = 2.147E9, where draws may not fit a 32-bit int. *)
     val sample : param -> rng -> int * rng
   end
 
@@ -124,15 +130,17 @@ sig
 
   (* ---- Student's t ---- *)
 
-  (* CDF of the Student-t distribution with `df` degrees of freedom. *)
+  (* CDF of the Student-t distribution with `df` > 0 degrees of freedom. *)
   val studentTCdf : { t : real, df : real } -> real
 
-  (* One-sample t-test of `data` against the hypothesized mean `mu0`. *)
+  (* One-sample t-test of `data` against the hypothesized mean `mu0`. Raises
+     `Empty` for fewer than two points or constant data. *)
   val tTestOne :
     { data : real list, mu0 : real } ->
     { t : real, df : real, pValue : real }
 
-  (* Two-sample, equal-variance (pooled) Student's t-test. *)
+  (* Two-sample, equal-variance (pooled) Student's t-test. Raises `Empty` if a
+     sample has fewer than two points or both are constant. *)
   val tTestTwo :
     { a : real list, b : real list } ->
     { t : real, df : real, pValue : real }

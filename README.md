@@ -14,7 +14,7 @@ dependencies, and **deterministic**, byte-identically under both
 
 ## Status
 
-- 108 assertions, green on MLton and Poly/ML.
+- 294 assertions, green on MLton and Poly/ML.
 - Basis-library + vendored `sml-prng` and `sml-specfun` only; deterministic
   across compilers.
 - Vendors `sml-prng` and `sml-specfun` (Layout B), so the repo builds
@@ -87,6 +87,9 @@ val { statistic, dfn, dfd, pValue } =
 ## API (`signature STATS`)
 
 ```sml
+exception Empty               (* data the statistic is undefined for       *)
+exception BadParam of string  (* a parameter outside its stated domain     *)
+
 (* descriptive (input lists must be non-empty; raise Empty otherwise) *)
 val mean        : real list -> real
 val variance    : real list -> real    (* sample,     /(n-1) *)
@@ -142,6 +145,17 @@ default `structure Stats = StatsFn (SplitMix64)`, so its `rng` is
   (`h = (n-1)·q`), so `quantile 0.5 = median`.
 - `Normal.cdf` uses the Abramowitz & Stegun 7.1.26 `erf` approximation
   (|error| < 1.5e-7).
+- `Empty` is also raised where there is nothing to divide by: `pearson`,
+  `spearman`, `linregress` (constant x), `fTest` (constant b) and both t-tests on
+  constant data. `BadParam` is raised for `mu` not finite, `sigma <= 0`, `n < 0`, `p` or `q`
+  outside [0,1], `lambda <= 0`, `df <= 0`, F degrees of freedom below 1, and
+  expected counts that are not positive; a NaN in any of these counts as
+  outside. `Poisson.sample` also raises it above `lambda = 2.147E9`, where a draw
+  may not fit a 32-bit `int`.
+- `Binomial.pdf` switches to log-gamma above `n = 500`; both discrete `cdf`s sum
+  the nearer tail only, so they are fast for large means and never exceed 1.
+- `Poisson.sample` uses Knuth's product method below `lambda = 500` and
+  Hörmann's PTRS transformed rejection from there on.
 - `studentTCdf` and the t-test p-values use the regularized incomplete beta
   function (`gammaln` + a Numerical-Recipes continued fraction), matching
   published t-tables; the reported p-values are **two-tailed**.

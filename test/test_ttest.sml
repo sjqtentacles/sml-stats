@@ -67,6 +67,28 @@ struct
                             b = [1.0,2.0,3.0,4.0,5.0] }
       val () = checkApproxTol tTol "identical samples t = 0" (0.0, #t r3)
       val () = checkApproxTol tTol "identical samples p = 1" (1.0, #pValue r3)
+
+      val () = Harness.section "t-tests: constant data"
+      val () = List.app
+        (fn (name, xs) =>
+           ( checkEmpty ("one-sample, mu0 = mean, " ^ name)
+               (fn () => S.tTestOne { data = xs, mu0 = hd xs })
+           ; checkEmpty ("one-sample, mu0 <> mean, " ^ name)
+               (fn () => S.tTestOne { data = xs, mu0 = 5.0 })
+           ; checkEmpty ("two-sample, same constant, " ^ name)
+               (fn () => S.tTestTwo { a = xs, b = xs })
+           ; checkEmpty ("two-sample, different constants, " ^ name)
+               (fn () => S.tTestTwo { a = xs, b = [5.0, 5.0] }) ))
+        (("2.0 x 3", [2.0, 2.0, 2.0]) :: constants)
+      (* one constant sample still leaves a pooled variance:
+         m = 2, 5; sp2 = (0 + 2)/4; se = sqrt (0.5 * 2/3); t = -3/se *)
+      val () = checkApproxTol tTol "one constant sample is fine"
+                 (~3.0 / Math.sqrt (1.0 / 3.0),
+                  #t (S.tTestTwo { a = [2.0,2.0,2.0], b = [4.0,5.0,6.0] }))
+
+      val () = Harness.section "studentTCdf parameters"
+      val () = checkBadParam "df = 0" (fn () => S.studentTCdf { t = 1.0, df = 0.0 })
+      val () = checkBadParam "df = nan" (fn () => S.studentTCdf { t = 1.0, df = nan })
     in
       ()
     end

@@ -46,6 +46,14 @@ struct
                  (2.5 / 40.0, #statistic r1)
       val () = Harness.check "pValue in (0,1)"
                  (#pValue r1 > 0.0 andalso #pValue r1 < 1.0)
+      val () = List.app
+        (fn (name, xs) =>
+           checkEmpty ("constant b = " ^ name) (fn () => S.fTest (ramp xs, xs)))
+        constants
+
+      val () = Harness.section "fSf parameters"
+      val () = checkBadParam "dfn = 0" (fn () => S.fSf (1.0, 0, 5))
+      val () = checkBadParam "dfd = 0" (fn () => S.fSf (1.0, 5, 0))
     in
       ()
     end

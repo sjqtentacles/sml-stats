@@ -51,6 +51,14 @@ struct
                  (9.5 / Math.sqrt 95.0,
                   S.spearman ([1.0,2.0,3.0,4.0,5.0],
                               [1.0,2.0,2.0,3.0,4.0]))
+
+      val () = Harness.section "correlation: constant samples"
+      val () = List.app
+        (fn (name, xs) =>
+           ( checkEmpty ("pearson, x = " ^ name) (fn () => S.pearson (xs, ramp xs))
+           ; checkEmpty ("pearson, y = " ^ name) (fn () => S.pearson (ramp xs, xs))
+           ; checkEmpty ("spearman, x = " ^ name) (fn () => S.spearman (xs, ramp xs)) ))
+        constants
     in
       ()
     end

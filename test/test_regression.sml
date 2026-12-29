@@ -37,6 +37,13 @@ struct
                  (fn () => S.linregress [(1.0, 1.0)])
       val () = Harness.checkRaises "zero x-variance raises"
                  (fn () => S.linregress [(2.0, 1.0), (2.0, 3.0), (2.0, 5.0)])
+      val () = List.app
+        (fn (name, xs) =>
+           ( checkEmpty ("x = " ^ name ^ " raises")
+               (fn () => S.linregress (ListPair.zip (xs, ramp xs)))
+           ; checkApprox ("y = " ^ name ^ " has r2 = 1")
+               (1.0, #r2 (S.linregress (ListPair.zip (ramp xs, xs)))) ))
+        constants
     in
       ()
     end

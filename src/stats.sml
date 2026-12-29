@@ -17,6 +17,10 @@ struct
   type rng = R.state
 
   exception Empty
+  exception BadParam of string
+
+  (* conditions are written so that a NaN parameter fails them *)
+  fun require (ok, what) = if ok then () else raise BadParam what
 
   val pi = Math.pi
 
@@ -35,6 +39,12 @@ struct
   fun ss xs =
     let val m = mean xs
     in List.foldl (fn (x, acc) => acc + (x - m) * (x - m)) 0.0 xs end
+
+  (* Are all elements equal?  `ss` cannot tell: the computed mean of a constant
+     list need not equal its element (0.1 three times), which leaves a tiny
+     positive sum. *)
+  fun isConstant [] = true
+    | isConstant (x :: xs) = List.all (fn y => Real.== (x, y)) xs
 
   fun variancePop xs =
     case xs of [] => raise Empty | _ => ss xs / count xs
@@ -80,10 +90,10 @@ struct
       [] => raise Empty
     | _  =>
         let
+          val () = require (q >= 0.0 andalso q <= 1.0, "quantile: q must be in [0,1]")
           val arr = Array.fromList (sorted xs)
           val n = Array.length arr
-          val qq = if q < 0.0 then 0.0 else if q > 1.0 then 1.0 else q
-          val h = real (n - 1) * qq
+          val h = real (n - 1) * q
           val lo = Real.floor h
           val frac = h - real lo
           val xl = Array.sub (arr, lo)
@@ -198,20 +208,45 @@ struct
 
   (* ---- distributions ---- *)
 
+  (* P(X <= k) for a mass function that rises up to its mean and falls after
+     it.  Sums away from k into the nearer tail, until the terms no longer
+     count, so about sqrt(mean) terms and never a total above 1. *)
+  fun cumulative (mass, mean) k =
+    let
+      fun tail (i, step, acc) =
+        if i < 0 then acc
+        else
+          let val t = mass i
+          in if t <= 1E~20 * acc then acc else tail (i + step, step, acc + t) end
+      val p =
+        if real k <= mean then tail (k, ~1, 0.0)
+        else 1.0 - (tail (k, 1, 0.0) - mass k)
+    in
+      Real.max (0.0, Real.min (1.0, p))
+    end
+
   structure Normal =
   struct
     type param = { mu : real, sigma : real }
 
-    fun pdf { mu, sigma } x =
-      let val z = (x - mu) / sigma
+    fun check { mu, sigma } =
+      ( require (Real.isFinite mu, "Normal: mu must be finite")
+      ; require (sigma > 0.0, "Normal: sigma must be > 0") )
+
+    fun pdf (par as { mu, sigma }) x =
+      let
+        val () = check par
+        val z = (x - mu) / sigma
       in Math.exp (~0.5 * z * z) / (sigma * Math.sqrt (2.0 * pi)) end
 
-    fun cdf { mu, sigma } x =
-      0.5 * (1.0 + erf ((x - mu) / (sigma * Math.sqrt 2.0)))
+    fun cdf (par as { mu, sigma }) x =
+      ( check par
+      ; 0.5 * (1.0 + erf ((x - mu) / (sigma * Math.sqrt 2.0))) )
 
     (* Box-Muller: two uniforms -> one standard normal. *)
-    fun sample { mu, sigma } s =
+    fun sample (par as { mu, sigma }) s =
       let
+        val () = check par
         val (u1, s1) = R.real01 s
         val (u2, s2) = R.real01 s1
         (* guard ln 0 at the open end of [0,1) *)
@@ -226,37 +261,51 @@ struct
   struct
     type param = { n : int, p : real }
 
-    (* C(n,k) computed multiplicatively in reals (n is small in practice). *)
+    fun check { n, p } =
+      ( require (n >= 0, "Binomial: n must be >= 0")
+      ; require (p >= 0.0 andalso p <= 1.0, "Binomial: p must be in [0,1]") )
+
+    (* C(n,k) computed multiplicatively in reals. *)
     fun choose (n, k) =
-      if k < 0 orelse k > n then 0.0
-      else
-        let
-          val k = Int.min (k, n - k)
-          fun loop (i, acc) =
-            if i > k then acc
-            else loop (i + 1, acc * real (n - k + i) / real i)
-        in
-          loop (1, 1.0)
-        end
-
-    fun pdf { n, p } k =
-      if k < 0 orelse k > n then 0.0
-      else choose (n, k) * Math.pow (p, real k)
-           * Math.pow (1.0 - p, real (n - k))
-
-    fun cdf (par as { n, ... }) k =
-      if k < 0 then 0.0
-      else
-        let
-          val kk = Int.min (k, n)
-          fun loop (i, acc) =
-            if i > kk then acc else loop (i + 1, acc + pdf par i)
-        in
-          loop (0, 0.0)
-        end
-
-    fun sample { n, p } s =
       let
+        val k = Int.min (k, n - k)
+        fun loop (i, acc) =
+          if i > k then acc
+          else loop (i + 1, acc * real (n - k + i) / real i)
+      in
+        loop (1, 1.0)
+      end
+
+    (* The loop in `choose` overflows from n = 1021 on, and the powers of p
+       underflow, so larger n go through logarithms. *)
+    fun mass { n, p } k =
+      if k < 0 orelse k > n then 0.0
+      else if n <= 500 then
+        choose (n, k) * Math.pow (p, real k)
+        * Math.pow (1.0 - p, real (n - k))
+      else if p <= 0.0 then (if k = 0 then 1.0 else 0.0)
+      else if p >= 1.0 then (if k = n then 1.0 else 0.0)
+      else
+        let
+          val rn = real n
+          val rk = real k
+        in
+          Math.exp (Specfun.lgamma (rn + 1.0) - Specfun.lgamma (rk + 1.0)
+                    - Specfun.lgamma (rn - rk + 1.0)
+                    + rk * Math.ln p + (rn - rk) * Math.ln (1.0 - p))
+        end
+
+    fun pdf par k = (check par; mass par k)
+
+    fun cdf (par as { n, p }) k =
+      ( check par
+      ; if k < 0 then 0.0
+        else if k >= n then 1.0
+        else cumulative (mass par, real n * p) k )
+
+    fun sample (par as { n, p }) s =
+      let
+        val () = check par
         fun loop (0, acc, s) = (acc, s)
           | loop (i, acc, s) =
               let val (u, s') = R.real01 s
@@ -270,22 +319,23 @@ struct
   struct
     type param = { lambda : real }
 
-    fun pdf { lambda } k =
+    fun check { lambda } =
+      require (lambda > 0.0 andalso Real.isFinite lambda,
+               "Poisson: lambda must be > 0 and finite")
+
+    fun mass { lambda } k =
       if k < 0 then 0.0
       else Math.exp (~lambda + real k * Math.ln lambda - gammaln (real k + 1.0))
 
-    fun cdf (par as { lambda }) k =
-      if k < 0 then 0.0
-      else
-        let
-          fun loop (i, acc) =
-            if i > k then acc else loop (i + 1, acc + pdf par i)
-        in
-          loop (0, 0.0)
-        end
+    fun pdf par k = (check par; mass par k)
 
-    (* Knuth's multiplicative algorithm. *)
-    fun sample { lambda } s =
+    fun cdf (par as { lambda }) k =
+      ( check par
+      ; if k < 0 then 0.0 else cumulative (mass par, lambda) k )
+
+    (* Knuth's multiplicative algorithm.  Needs exp (~lambda) > 0, and takes
+       about lambda uniforms. *)
+    fun sampleProduct lambda s =
       let
         val lcap = Math.exp (~lambda)
         fun loop (k, p, s) =
@@ -298,6 +348,46 @@ struct
       in
         loop (0, 1.0, s)
       end
+
+    (* Transformed rejection, algorithm PTRS of W. Hormann, "The transformed
+       rejection method for generating Poisson random variables" (1993), for
+       lambda >= 10.  The candidate stays a real until it is accepted: it is
+       infinite when us = 0. *)
+    fun samplePTRS lambda s =
+      let
+        val b = 0.931 + 2.53 * Math.sqrt lambda
+        val a = ~0.059 + 0.02483 * b
+        val invAlpha = 1.1239 + 1.1328 / (b - 3.4)
+        val vr = 0.9277 - 3.6224 / (b - 2.0)
+        val lnLambda = Math.ln lambda
+        fun loop s =
+          let
+            val (u0, s1) = R.real01 s
+            val (v, s2) = R.real01 s1
+            val u = u0 - 0.5
+            val us = 0.5 - Real.abs u
+            val k = Real.realFloor ((2.0 * a / us + b) * u + lambda + 0.43)
+            fun accept () =
+              Math.ln v + Math.ln invAlpha - Math.ln (a / (us * us) + b)
+              <= ~lambda + k * lnLambda - Specfun.lgamma (k + 1.0)
+          in
+            if us >= 0.07 andalso v <= vr then (Real.floor k, s2)
+            else if k < 0.0 orelse (us < 0.013 andalso v > us) then loop s2
+            else if accept () then (Real.floor k, s2)
+            else loop s2
+          end
+      in
+        loop s
+      end
+
+    (* The product method keeps the draws of a given seed as they were; past
+       about 745 its exp (~lambda) is 0 and the draws no longer depend on
+       lambda.  The upper limit is ten standard deviations short of 2^31, so
+       that a draw fits MLton's 32-bit int. *)
+    fun sample (par as { lambda }) s =
+      ( check par
+      ; require (lambda <= 2.147E9, "Poisson.sample: lambda must be <= 2.147E9")
+      ; if lambda < 500.0 then sampleProduct lambda s else samplePTRS lambda s )
   end
 
   (* ---- ordinary least-squares regression ---- *)
@@ -316,10 +406,11 @@ struct
              let val dx = x - mx val dy = y - my
              in (axx + dx * dx, ayy + dy * dy, axy + dx * dy) end)
           (0.0, 0.0, 0.0) pts
-      val () = if sxx <= 0.0 then raise Empty else ()
+      val () = if sxx <= 0.0 orelse isConstant (List.map #1 pts)
+               then raise Empty else ()
       val slope = sxy / sxx
       val intercept = my - slope * mx
-      val r2 = if syy <= 0.0 then 1.0 else (sxy * sxy) / (sxx * syy)
+      val r2 = if syy <= 0.0 orelse isConstant (List.map #2 pts) then 1.0 else (sxy * sxy) / (sxx * syy)
     in
       { slope = slope, intercept = intercept, r2 = r2 }
     end
@@ -340,7 +431,9 @@ struct
              let val dx = x - mx val dy = y - my
              in (axy + dx * dy, axx + dx * dx, ayy + dy * dy) end)
           (0.0, 0.0, 0.0) (xs, ys)
-      val () = if sxx <= 0.0 orelse syy <= 0.0 then raise Empty else ()
+      val () = if sxx <= 0.0 orelse syy <= 0.0
+                  orelse isConstant xs orelse isConstant ys
+               then raise Empty else ()
     in
       sxy / Math.sqrt (sxx * syy)
     end
@@ -375,6 +468,8 @@ struct
     let
       val k = List.length observed
       val () = if k <> List.length expected orelse k < 2 then raise Empty else ()
+      val () = require (List.all (fn e => e > 0.0) expected,
+                        "chiSquareTest: expected counts must be > 0")
       val statistic =
         ListPair.foldl
           (fn (ob, ex, acc) => acc + (ob - ex) * (ob - ex) / ex)
@@ -392,7 +487,9 @@ struct
      u = d1 x / (d1 x + d2); using I_u(a,b) = 1 - I_{1-u}(b,a) the upper tail
      is I_{d2/(d2 + d1 x)}(d2/2, d1/2). *)
   fun fSf (x, dfn, dfd) =
-    if x <= 0.0 then 1.0
+    if dfn < 1 orelse dfd < 1
+    then raise BadParam "fSf: degrees of freedom must be >= 1"
+    else if x <= 0.0 then 1.0
     else
       let
         val d1 = real dfn
@@ -409,7 +506,7 @@ struct
       val () = if na < 2 orelse nb < 2 then raise Empty else ()
       val va = variance a
       val vb = variance b
-      val () = if vb <= 0.0 then raise Empty else ()
+      val () = if vb <= 0.0 orelse isConstant b then raise Empty else ()
       val statistic = va / vb
       val dfn = na - 1
       val dfd = nb - 1
@@ -427,6 +524,7 @@ struct
      Then cdf(t) = 1 - ib/2 for t > 0, and ib/2 for t <= 0. *)
   fun studentTCdf { t, df } =
     let
+      val () = require (df > 0.0, "studentTCdf: df must be > 0")
       val x = df / (df + t * t)
       val ib = betai (df / 2.0, 0.5, x)
     in
@@ -439,7 +537,7 @@ struct
   fun tTestOne { data, mu0 } =
     let
       val n = real (List.length data)
-      val () = if n < 2.0 then raise Empty else ()
+      val () = if n < 2.0 orelse isConstant data then raise Empty else ()
       val m = mean data
       val se = stddev data / Math.sqrt n
       val t = (m - mu0) / se
@@ -452,7 +550,9 @@ struct
     let
       val n1 = real (List.length a)
       val n2 = real (List.length b)
-      val () = if n1 < 2.0 orelse n2 < 2.0 then raise Empty else ()
+      val () = if n1 < 2.0 orelse n2 < 2.0
+                  orelse (isConstant a andalso isConstant b)
+               then raise Empty else ()
       val m1 = mean a
       val m2 = mean b
       val v1 = variance a
