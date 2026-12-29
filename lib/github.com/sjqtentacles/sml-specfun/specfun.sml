@@ -4,8 +4,9 @@
    --------------------
    * lgamma: Lanczos approximation (g = 7, 9-term series), with the reflection
      formula  G(x) G(1-x) = pi / sin(pi x)  for the left half-plane.
-   * gamma: exp of the Lanczos log form (it never builds an intermediate that
-     overflows before the final result does), with reflection for x < 1/2.
+   * gamma: the Lanczos product, with its power split in two halves around the
+     exponential so that no intermediate overflows before the final result does,
+     and reflection for x < 1/2.
    * gammaIncP/Q: the textbook split -- a power series for x < a+1 and a
      Lentz-evaluated continued fraction for x >= a+1 -- each driven to a fixed
      relative tolerance.
@@ -19,12 +20,15 @@
      convergence.
 
    Every loop terminates on a value tolerance (never a wall-clock or fixed
-   step count that could diverge between compilers), and only +,-,*,/ and the
+   step count that could diverge between compilers); the incomplete functions
+   raise NoConvergence rather than return an unconverged value.  Only +,-,*,/ and the
    Basis `Math` functions are used, so output is deterministic and identical
    under MLton and Poly/ML. *)
 
 structure Specfun :> SPECFUN =
 struct
+  exception NoConvergence
+
   val eps = 1E~15
 
   val pi = 3.14159265358979323846
@@ -79,20 +83,47 @@ struct
       val t = x - 1.0 + lanczosG + 0.5
       val sqrt2pi = 2.50662827463100050242
     in
-      sqrt2pi * Math.pow (t, x - 0.5) * Math.exp (~t) * a
+      if x > 171.63 then Real.posInf       (* past the largest real *)
+      else
+        let val p = Math.pow (t, (x - 0.5) / 2.0)
+        in sqrt2pi * p * Math.exp (~t) * a * p end
     end
+
+  (* --- trigonometric helpers for the reflection formulas ------------- *)
+
+  (* x = n + f with n an integer and |f| <= 1/2.  The subtraction is exact, so
+     pi * f keeps the digits that pi * x would lose near an integer. *)
+  fun splitInt x =
+    let val n = Real.realRound x in (n, x - n) end
+
+  (* sin (pi x);  exactly 0 at the integers. *)
+  fun sinPi x =
+    let
+      val (n, f) = splitInt x
+      val odd = not (Real.== (n, 2.0 * Real.realTrunc (n / 2.0)))
+      val s = Math.sin (pi * f)
+    in
+      if odd then ~s else s
+    end
+
+  (* tan (pi x) *)
+  fun tanPi x = Math.tan (pi * #2 (splitInt x))
+
+  fun isPole x = x <= 0.0 andalso Real.== (x, Real.realRound x)
 
   (* G(x) for all non-pole reals, using reflection for the left half-plane. *)
   fun gamma x =
     if x >= 0.5 then gammaPos x
-    else pi / (Math.sin (pi * x) * gammaPos (1.0 - x))
+    else if isPole x then raise Domain
+    else pi / (sinPi x * gammaPos (1.0 - x))
 
-  (* ln |G(x)| for all non-pole reals. *)
+  (* ln |G(x)|;  +infinity at the poles. *)
   fun lgamma x =
     if x >= 0.5 then lgammaPos x
+    else if isPole x then Real.posInf
     else
       (* reflection: ln|G(x)| = ln(pi / |sin(pi x)|) - ln|G(1-x)| *)
-      Math.ln (pi / Real.abs (Math.sin (pi * x))) - lgammaPos (1.0 - x)
+      Math.ln (pi / Real.abs (sinPi x)) - lgammaPos (1.0 - x)
 
   fun lbeta (a, b) = lgamma a + lgamma b - lgamma (a + b)
   fun beta (a, b) = Math.exp (lbeta (a, b))
@@ -103,11 +134,9 @@ struct
      recurrence  psi(x) = psi(x+1) - 1/x  until x >= 6, and reflection
      psi(1-x) - psi(x) = pi cot(pi x)  for the left half-plane. *)
   fun digamma x =
-    if x <= 0.0 andalso Real.== (x, Real.realRound x) then
-      (* pole at non-positive integers *)
-      raise Domain
+    if isPole x then raise Domain
     else if x < 0.5 then
-      digamma (1.0 - x) - pi / Math.tan (pi * x)
+      digamma (1.0 - x) - pi / tanPi x
     else
       let
         fun shift (y, acc) =
@@ -129,27 +158,35 @@ struct
 
   (* --- regularized incomplete gamma --------------------------------- *)
 
-  (* Generous, compiler-independent iteration ceiling: the series/continued
-     fractions below converge to `eps` in well under this many steps, so the
-     cap only guards against a pathological non-converging (e.g. NaN) loop and
-     never changes a real result -- keeping the kernels deterministic. *)
-  val maxIter = 1000
+  (* Generous, compiler-independent iteration ceiling.  The series/continued
+     fractions below need the most steps when x is near its mean, about
+     7.5 sqrt a there, so the ceiling grows with the square root of the largest
+     shape parameter.  It is a real, clamped, because it would not fit MLton's
+     32-bit int for a huge shape. *)
+  fun maxIter shape = Real.min (500.0 + 10.0 * Math.sqrt shape, 1E8)
+
+  (* Is an iteration over?  Yes once it has converged, or if the arguments made
+     it NaN, which no further step can change. *)
+  fun finished (converged, value, n, limit) =
+    converged orelse Real.isNan value
+    orelse (if n >= limit then raise NoConvergence else false)
 
   (* Lower series for P(a,x), valid (and fast-converging) for x < a+1. *)
   fun gammaP_series (a, x) =
     let
       val gln = lgammaPos a
+      val limit = maxIter a
       fun go (n, ap, del, sum) =
         let
           val ap' = ap + 1.0
           val del' = del * x / ap'
           val sum' = sum + del'
         in
-          if Real.abs del' < Real.abs sum' * eps orelse n >= maxIter then sum'
-          else go (n + 1, ap', del', sum')
+          if finished (Real.abs del' < Real.abs sum' * eps, sum', n, limit) then sum'
+          else go (n + 1.0, ap', del', sum')
         end
       val sum0 = 1.0 / a
-      val sum = go (0, a, sum0, sum0)
+      val sum = go (0.0, a, sum0, sum0)
     in
       sum * Math.exp (~x + a * Math.ln x - gln)
     end
@@ -158,6 +195,7 @@ struct
   fun gammaQ_cf (a, x) =
     let
       val gln = lgammaPos a
+      val limit = maxIter a
       val b0 = x + 1.0 - a
       val c0 = 1.0 / fpmin
       val d0 = 1.0 / b0
@@ -173,10 +211,10 @@ struct
           val del = d3 * c2
           val h' = h * del
         in
-          if Real.abs (del - 1.0) < eps orelse n >= maxIter then h'
-          else go (n + 1, i + 1.0, b', c2, d3, h')
+          if finished (Real.abs (del - 1.0) < eps, h', n, limit) then h'
+          else go (n + 1.0, i + 1.0, b', c2, d3, h')
         end
-      val h = go (0, 1.0, b0, c0, d0, d0)
+      val h = go (0.0, 1.0, b0, c0, d0, d0)
     in
       Math.exp (~x + a * Math.ln x - gln) * h
     end
@@ -195,19 +233,26 @@ struct
 
   (* --- error functions ----------------------------------------------- *)
 
-  (* erf x = sign(x) P(1/2, x^2);  erfc x = Q for x >= 0, else 2 - erfc(-x). *)
+  val sqrtPi = 1.77245385090551602730
+
+  (* erf x = sign(x) P(1/2, x^2);  erfc x = Q for x >= 0, else 2 - erfc(-x).
+     x^2 loses its digits to underflow for tiny x, where the first term of the
+     series is exact to rounding, and overflows for huge x, where both functions
+     have long reached their limits (erfc 28 is below the smallest real). *)
   fun erf x =
-    if Real.== (x, 0.0) then 0.0
+    if Real.abs x < 1E~8 then 2.0 * x / sqrtPi
+    else if x > 28.0 then 1.0
+    else if x < ~28.0 then ~1.0
     else if x > 0.0 then gammaIncP (0.5, x * x)
     else ~(gammaIncP (0.5, x * x))
 
   fun erfc x =
-    if x >= 0.0 then gammaIncQ (0.5, x * x)
+    if x > 28.0 then 0.0
+    else if x < ~28.0 then 2.0
+    else if x >= 0.0 then gammaIncQ (0.5, x * x)
     else 1.0 + gammaIncP (0.5, x * x)
 
   (* --- inverse error function ---------------------------------------- *)
-
-  val sqrtPi = 1.77245385090551602730
 
   fun erfInv y =
     if Real.== (y, 0.0) then 0.0
@@ -246,6 +291,7 @@ struct
       val qab = a + b
       val qap = a + 1.0
       val qam = a - 1.0
+      val limit = maxIter (Real.max (a, b))
       val c0 = 1.0
       val d0r = 1.0 - qab * x / qap
       val d0 = 1.0 / (if Real.abs d0r < fpmin then fpmin else d0r)
@@ -268,11 +314,11 @@ struct
           val del = d2 * c2
           val h2 = h1 * del
         in
-          if Real.abs (del - 1.0) < eps orelse n >= maxIter then h2
-          else go (n + 1, m + 1.0, c2, d2, h2)
+          if finished (Real.abs (del - 1.0) < eps, h2, n, limit) then h2
+          else go (n + 1.0, m + 1.0, c2, d2, h2)
         end
     in
-      go (0, 1.0, c0, d0, d0)
+      go (0.0, 1.0, c0, d0, d0)
     end
 
   fun betaInc (a, b, x) =
