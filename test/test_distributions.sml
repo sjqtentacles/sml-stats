@@ -15,7 +15,7 @@ struct
   val std : S.Normal.param = { mu = 0.0, sigma = 1.0 }
   val invSqrt2pi = 1.0 / Math.sqrt (2.0 * Math.pi)
 
-  (* tolerance for the A&S erf approximation in the normal cdf *)
+  (* tolerance for the normal cdf checks against 10-digit values *)
   val erfTol = 1E~6
 
   fun run () =
@@ -39,6 +39,36 @@ struct
                  (0.1586552539, S.Normal.cdf std (~1.0))
       val () = checkApproxTol erfTol "N cdf symmetry: F(x)+F(-x)=1"
                  (1.0, S.Normal.cdf std 0.7 + S.Normal.cdf std (~0.7))
+
+      (* reference values: mpmath at 40 digits *)
+      val () = Harness.section "Normal cdf: relative accuracy, also in the tail"
+      val () = List.app
+        (fn (x, want) =>
+           checkRel 1E~12 ("cdf(" ^ Real.fmt (StringCvt.FIX (SOME 1)) x ^ ")")
+             (want, S.Normal.cdf std x))
+        [(~37.0, 5.7255712225245768E~300),
+         (~30.0, 4.9067139271481871E~198),
+         (~20.0, 2.7536241186062337E~89),
+         (~15.0, 3.6709661993127509E~51),
+         (~12.0, 1.776482112077679E~33),
+         (~9.0, 1.1285884059538406E~19),
+         (~8.0, 6.2209605742717841E~16),
+         (~7.0, 1.279812543885835E~12),
+         (~6.0, 9.8658764503769814E~10),
+         (~5.0, 2.8665157187919391E~7),
+         (~4.0, 3.1671241833119921E~5),
+         (~3.0, 0.0013498980316300945),
+         (~2.0, 0.022750131948179207),
+         (~1.0, 0.15865525393145705),
+         (~0.5, 0.3085375387259869),
+         (0.0, 0.5),
+         (0.5, 0.6914624612740131),
+         (1.0, 0.84134474606854295),
+         (2.0, 0.97724986805182079),
+         (8.0, 0.99999999999999938)]
+      val () = checkRel 1E~12 "N(2,3) cdf(-25)" (1.1285884059538406E~19, S.Normal.cdf { mu = 2.0, sigma = 3.0 } ~25.0)
+      val () = checkApprox "cdf(-inf) = 0" (0.0, S.Normal.cdf std Real.negInf)
+      val () = checkApprox "cdf(inf) = 1" (1.0, S.Normal.cdf std Real.posInf)
 
       val () = Harness.section "Binomial pdf/cdf"
       val b10 : S.Binomial.param = { n = 10, p = 0.5 }
@@ -254,6 +284,11 @@ struct
            checkBadParam ("Poisson sample, lambda = " ^ name)
              (fn () => S.Poisson.sample { lambda = lambda } s0))
         [("2147483648", 2147483648.0), ("1e10", 1E10)]
+      (* 0.5398278372760267 from mpmath's betainc at 40 digits; an incomplete
+         beta that loses digits for large shapes gave 0.53982752 *)
+      val () = Harness.check "studentTCdf at t = 0.1, df = 1e10"
+                 (Real.abs (S.studentTCdf { t = 0.1, df = 1E10 } - 0.5398278372760267)
+                  <= 1E~12)
       (* last: without the checks these two never return *)
       val () = checkBadParam "Binomial sample, n = -1"
                  (fn () => S.Binomial.sample { n = ~1, p = 0.5 } s0)

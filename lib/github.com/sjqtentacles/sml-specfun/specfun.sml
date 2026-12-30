@@ -7,14 +7,18 @@
    * gamma: the Lanczos product, with its power split in two halves around the
      exponential so that no intermediate overflows before the final result does,
      and reflection for x < 1/2.
+   * lbeta and the prefactors of the incomplete functions: for large arguments
+     the differences of log-gammas are written out with Stirling's formula, so
+     that the big terms cancel on paper and not in rounded arithmetic.
    * gammaIncP/Q: the textbook split -- a power series for x < a+1 and a
      Lentz-evaluated continued fraction for x >= a+1 -- each driven to a fixed
-     relative tolerance.
+     relative tolerance.  For a < 1 and x < 1.1, where Q can be tiny, Q comes
+     from its own series and not from 1 - P.
    * erf/erfc: expressed through the regularized incomplete gamma so the far
      tail of erfc stays accurate (erfc x = Q(1/2, x^2) for x >= 0), instead of
      the catastrophic  1 - erf x.
-   * erfInv: a closed-form initial guess refined by Newton's method on erf, run
-     to a fixed tolerance.
+   * erfInv: a closed-form initial guess refined by Newton's method on erf, or
+     on erfc for |y| > 1/2, run to a fixed tolerance.
    * betaInc: the prefactor  x^a (1-x)^b / (a B(a,b))  times a Lentz continued
      fraction, taking the  I_x(a,b) = 1 - I_{1-x}(b,a)  branch for fast
      convergence.
@@ -38,6 +42,48 @@ struct
   val fpmin = 1E~300
 
   fun sqr (x : real) = x * x
+
+  (* c0 - r c1 + r^2 c2 - ...   A loop over a list, since Poly/ML 5.9 fails to
+     compile the same thing written out as one deep expression. *)
+  fun alternating (coeffs, r) =
+    List.foldr (fn (c, acc) => c - r * acc) 0.0 coeffs
+
+  (* --- ln and exp near 1 and 0 ---------------------------------------- *)
+
+  (* ln (1 + x) and exp x - 1 for small x: the rounding error of 1 + x, or of
+     exp x, is divided out again. *)
+  fun log1p x =
+    let val u = 1.0 + x
+    in
+      if Real.== (u, 1.0) then x
+      else if Real.== (u, Real.posInf) then u
+      else Math.ln u * (x / (u - 1.0))
+    end
+
+  fun expm1 x =
+    let val u = Math.exp x
+    in
+      if Real.== (u, 1.0) then x
+      else if Real.abs x > 1.0 then u - 1.0
+      else (u - 1.0) * (x / Math.ln u)
+    end
+
+  (* ln q - x,  where q = 1 + x.  Near x = 0 it is about -x^2/2 and would cancel
+     away; there r = x / (2 + x) gives  ln q = 2 atanh r  and  2 r - x = - x r.
+     The caller passes q too, since 1 + x has few digits left near x = -1. *)
+  fun lnMinus (q, x) =
+    if x < ~0.5 orelse x > 1.0 then Math.ln q - x
+    else
+      let
+        val r = x / (2.0 + x)
+        val r2 = r * r
+        (* sum of r^2k / (2k+3);  r^2 <= 1/9 *)
+        fun go (k, pow, acc) =
+          let val acc' = acc + pow / k
+          in if Real.== (acc, acc') then acc else go (k + 2.0, pow * r2, acc') end
+      in
+        2.0 * r * r2 * go (5.0, r2, 1.0 / 3.0) - x * r
+      end
 
   (* --- Lanczos log-gamma (g = 7) ------------------------------------- *)
 
@@ -66,15 +112,44 @@ struct
       | [] => 0.0
     end
 
-  (* log-gamma valid for x > 0 via the Lanczos approximation. *)
+  val halfLog2pi = 0.918938533204672742   (* 0.5 * ln(2 pi) *)
+
+  (* log-gamma for x >= 0.5 via the Lanczos approximation; it loses digits as x
+     approaches 0. *)
   fun lgammaPos x =
     let
       val a = lanczosSum (x - 1.0)
       val t = x - 1.0 + lanczosG + 0.5
-      val halfLog2pi = 0.918938533204672742   (* 0.5 * ln(2 pi) *)
     in
-      halfLog2pi + (x - 0.5) * Math.ln t - t + Math.ln a
+      if Real.== (x, Real.posInf) then x
+      else halfLog2pi + (x - 0.5) * Math.ln t - t + Math.ln a
     end
+
+  (* For x >= 10, the rest of Stirling's formula:
+       ln G(x) = (x - 1/2) ln x - x + ln(2 pi)/2 + lgammaCorr x *)
+  val stirling =
+    [ 1.0 / 12.0, 1.0 / 360.0, 1.0 / 1260.0, 1.0 / 1680.0, 1.0 / 1188.0
+    , 691.0 / 360360.0, 1.0 / 156.0 ]
+  fun lgammaCorr x =
+    alternating (stirling, 1.0 / (x * x)) / x
+
+  (* ln G(1 + x) for 0 <= x, accurate relative to its size also near 0:
+     - ln (1 + x) + (1 - euler) x + sum over k >= 2 of (-x)^k (zeta k - 1) / k *)
+  val zetaTerms =      (* zeta k - 1 for k = 2, 3, ... *)
+    [ 0.64493406684822643647, 0.2020569031595942854, 0.082323233711138191516
+    , 0.036927755143369926331, 0.017343061984449139715, 0.0083492773819228268398
+    , 0.0040773561979443393787, 0.0020083928260822144179, 0.00099457512781808533715
+    , 0.0004941886041194645587, 0.00024608655330804829864, 0.00012271334757848914675
+    , 0.000061248135058704829259, 0.000030588236307020493552 ]
+  fun lgamma1p x =
+    if x > 0.2 then lgammaPos (1.0 + x)
+    else
+      let
+        fun go ([], _, _, acc) = acc
+          | go (z :: zs, k, pow, acc) = go (zs, k + 1.0, ~x * pow, acc + pow * z / k)
+      in
+        0.4227843350984671393935 * x + go (zetaTerms, 2.0, x * x, 0.0) - log1p x
+      end
 
   (* gamma valid for x >= 0.5 via the Lanczos approximation. *)
   fun gammaPos x =
@@ -125,13 +200,50 @@ struct
       (* reflection: ln|G(x)| = ln(pi / |sin(pi x)|) - ln|G(1-x)| *)
       Math.ln (pi / Real.abs (sinPi x)) - lgammaPos (1.0 - x)
 
-  fun lbeta (a, b) = lgamma a + lgamma b - lgamma (a + b)
-  fun beta (a, b) = Math.exp (lbeta (a, b))
+  (* With q large, ln G(q) - ln G(p+q) is a small difference of large numbers,
+     so there both are replaced by Stirling's formula and combined. *)
+  fun lbeta (a, b) =
+    let
+      val p = Real.min (a, b)
+      val q = Real.max (a, b)
+      val s = p + q
+      fun lnQ () = log1p (~p / s)                              (* ln (q / s) *)
+    in
+      if Real.== (q, Real.posInf) andalso p > 0.0 then Real.negInf
+      else if p >= 10.0 then
+        lgammaCorr p + lgammaCorr q - lgammaCorr s
+        + halfLog2pi - 0.5 * Math.ln q
+        + (p - 0.5) * Math.ln (p / s) + q * lnQ ()
+      else if q >= 10.0 andalso s >= 10.0 then
+        lgamma p + (lgammaCorr q - lgammaCorr s)
+        + (p - p * Math.ln s + (q - 0.5) * lnQ ())
+      else lgamma a + lgamma b - lgamma s
+    end
+
+  (* The sign of G(x): negative between -1 and 0, -3 and -2, and so on. *)
+  fun gammaSign x =
+    let val n = Real.realFloor x
+    in
+      if x > 0.0 orelse Real.== (n, 2.0 * Real.realTrunc (n / 2.0)) then 1.0
+      else ~1.0
+    end
+
+  (* infinite, with no particular sign, if a or b is a pole *)
+  fun beta (a, b) =
+    let val size = Math.exp (lbeta (a, b))
+    in
+      if isPole a orelse isPole b then size
+      else gammaSign a * gammaSign b * gammaSign (a + b) * size
+    end
 
   (* --- digamma (psi) ------------------------------------------------- *)
 
+  val digammaTerms =
+    [ 1.0 / 12.0, 1.0 / 120.0, 1.0 / 252.0, 1.0 / 240.0, 1.0 / 132.0
+    , 691.0 / 32760.0, 1.0 / 12.0 ]
+
   (* psi via the asymptotic series, pushing the argument up with the
-     recurrence  psi(x) = psi(x+1) - 1/x  until x >= 6, and reflection
+     recurrence  psi(x) = psi(x+1) - 1/x  until x >= 10, and reflection
      psi(1-x) - psi(x) = pi cot(pi x)  for the left half-plane. *)
   fun digamma x =
     if isPole x then raise Domain
@@ -144,12 +256,9 @@ struct
         val (y, acc) = shift (x, 0.0)
         val inv = 1.0 / y
         val inv2 = inv * inv
-        (* ln y - 1/(2y) - 1/(12 y^2) + 1/(120 y^4) - 1/(252 y^6) + 1/(240 y^8) *)
-        val tail =
-          inv2 * (1.0 / 12.0
-            - inv2 * (1.0 / 120.0
-              - inv2 * (1.0 / 252.0
-                - inv2 * (1.0 / 240.0))))
+        (* ln y - 1/(2y) - 1/(12 y^2) + 1/(120 y^4) - 1/(252 y^6) + 1/(240 y^8)
+           - 1/(132 y^10) + 691/(32760 y^12) - 1/(12 y^14) *)
+        val tail = inv2 * alternating (digammaTerms, inv2)
       in
         acc + Math.ln y - 0.5 * inv - tail
       end
@@ -171,10 +280,17 @@ struct
     converged orelse Real.isNan value
     orelse (if n >= limit then raise NoConvergence else false)
 
+  (* x^a e^-x / G(a+1).  For large a the exponent is a small difference of
+     terms the size of a ln a, which Stirling's formula reduces to
+     a (ln (x/a) - x/a + 1). *)
+  fun gammaPrefix (a, x) =
+    if a >= 10.0 then
+      Math.exp (a * lnMinus (x / a, (x - a) / a) - lgammaCorr a) / Math.sqrt (2.0 * pi * a)
+    else Math.exp (a * Math.ln x - x - lgamma1p a)
+
   (* Lower series for P(a,x), valid (and fast-converging) for x < a+1. *)
   fun gammaP_series (a, x) =
     let
-      val gln = lgammaPos a
       val limit = maxIter a
       fun go (n, ap, del, sum) =
         let
@@ -185,16 +301,27 @@ struct
           if finished (Real.abs del' < Real.abs sum' * eps, sum', n, limit) then sum'
           else go (n + 1.0, ap', del', sum')
         end
-      val sum0 = 1.0 / a
-      val sum = go (0.0, a, sum0, sum0)
     in
-      sum * Math.exp (~x + a * Math.ln x - gln)
+      go (0.0, a, 1.0, 1.0) * gammaPrefix (a, x)
+    end
+
+  (* Q(a,x) for small a and x, where P may be next to 1:
+       P = x^a / G(a+1) * (1 + a sum over n >= 1 of (-x)^n / (n! (a+n))). *)
+  fun gammaQ_small (a, x) =
+    let
+      val l = a * Math.ln x - lgamma1p a
+      fun go (n, pow, acc) =
+        let
+          val pow' = ~x * pow / n
+          val acc' = acc + pow' / (a + n)
+        in if Real.== (acc, acc') then acc else go (n + 1.0, pow', acc') end
+    in
+      ~(expm1 l) - Math.exp l * a * go (1.0, 1.0, 0.0)
     end
 
   (* Upper continued fraction for Q(a,x) (Lentz), valid for x >= a+1. *)
   fun gammaQ_cf (a, x) =
     let
-      val gln = lgammaPos a
       val limit = maxIter a
       val b0 = x + 1.0 - a
       val c0 = 1.0 / fpmin
@@ -216,18 +343,28 @@ struct
         end
       val h = go (0.0, 1.0, b0, c0, d0, d0)
     in
-      Math.exp (~x + a * Math.ln x - gln) * h
+      gammaPrefix (a, x) * a * h
     end
+
+  (* P(a,x) where a or x is NaN or infinite, which the expansions cannot take;
+     NaN if both are infinite. *)
+  fun atLimit (a, x) =
+    if Real.isFinite a andalso not (Real.isNan x) then 1.0
+    else if Real.isFinite x andalso not (Real.isNan a) then 0.0
+    else (a - a) + (x - x)
 
   fun gammaIncP (a, x) =
     if x < 0.0 orelse a <= 0.0 then raise Domain
     else if Real.== (x, 0.0) then 0.0
+    else if not (Real.isFinite a andalso Real.isFinite x) then atLimit (a, x)
     else if x < a + 1.0 then gammaP_series (a, x)
     else 1.0 - gammaQ_cf (a, x)
 
   fun gammaIncQ (a, x) =
     if x < 0.0 orelse a <= 0.0 then raise Domain
     else if Real.== (x, 0.0) then 1.0
+    else if not (Real.isFinite a andalso Real.isFinite x) then 1.0 - atLimit (a, x)
+    else if a < 1.0 andalso x < 1.1 then gammaQ_small (a, x)
     else if x < a + 1.0 then 1.0 - gammaP_series (a, x)
     else gammaQ_cf (a, x)
 
@@ -262,17 +399,20 @@ struct
       let
         (* Winitzki's closed-form initial guess. *)
         val a = 0.147
-        val ln1 = Math.ln (1.0 - y * y)
+        val w = Real.abs y
+        val ln1 = Math.ln ((1.0 - w) * (1.0 + w))
         val t1 = 2.0 / (pi * a) + ln1 / 2.0
         val sign = if y < 0.0 then ~1.0 else 1.0
-        val x0 = sign * Math.sqrt (Math.sqrt (t1 * t1 - ln1 / a) - t1)
-        (* Newton refinement on f(x) = erf x - y, f'(x) = (2/sqrt pi) e^{-x^2},
-           driven to a fixed tolerance (max 12 steps as a safety bound). *)
+        val x0 = Math.sqrt (Math.sqrt (t1 * t1 - ln1 / a) - t1)
+        (* Newton refinement on f(x) = erf x - w, f'(x) = (2/sqrt pi) e^{-x^2},
+           driven to a fixed tolerance (max 12 steps as a safety bound).  Near
+           w = 1 erf x is too coarse, so there f is written as
+           (1 - w) - erfc x, where 1 - w is exact. *)
         fun refine (x, n) =
           if n = 0 then x
           else
             let
-              val fx = erf x - y
+              val fx = if w > 0.5 then (1.0 - w) - erfc x else erf x - w
               val dfx = 2.0 / sqrtPi * Math.exp (~(x * x))
               val x' = x - fx / dfx
             in
@@ -280,57 +420,87 @@ struct
               else refine (x', n - 1)
             end
       in
-        refine (x0, 12)
+        sign * refine (x0, 12)
       end
 
   (* --- regularized incomplete beta ----------------------------------- *)
 
-  (* Lentz continued fraction for I_x(a,b)'s core (Numerical Recipes `betacf`). *)
+  (* a - (a+b) x, the distance of x from the mean, without the rounding error of
+     1 - x (which is exact for x >= 1/2) *)
+  fun betaDist (a, b, x) =
+    if x <= 0.5 then a - (a + b) * x else (a + b) * (1.0 - x) - b
+
+  (* Continued fraction for I_x(a,b)'s core, Lentz-evaluated: every second
+     convergent of the one in Numerical Recipes (`betacf`), in the form of
+     Didonato and Morris (1992).  Its terms do not cancel for x below the mean. *)
   fun betaCF (a, b, x) =
     let
-      val qab = a + b
-      val qap = a + 1.0
-      val qam = a - 1.0
+      val dist = betaDist (a, b, x)
       val limit = maxIter (Real.max (a, b))
-      val c0 = 1.0
-      val d0r = 1.0 - qab * x / qap
-      val d0 = 1.0 / (if Real.abs d0r < fpmin then fpmin else d0r)
-      fun go (n, m, c, d, h) =
+      fun guard v = if Real.abs v < fpmin then fpmin else v
+      fun scaled m = m * (b - m) * x / (a + 2.0 * m - 1.0)
+      (* m - 1 first: a + m would lose the digits of an a near 0 *)
+      fun numerator m =
+        scaled m * ((a + (m - 1.0)) * (a + b + (m - 1.0)) * x / (a + 2.0 * m - 1.0))
+      fun denominator m =
+        m + scaled m + (a + m) * (dist + 1.0 + m * (2.0 - x)) / (a + 2.0 * m + 1.0)
+      fun go (n, m, c, d, f) =
         let
-          val m2 = 2.0 * m
-          (* even step *)
-          val aa1 = m * (b - m) * x / ((qam + m2) * (a + m2))
-          val d1r = 1.0 + aa1 * d
-          val d1 = 1.0 / (if Real.abs d1r < fpmin then fpmin else d1r)
-          val c1r = 1.0 + aa1 / c
-          val c1 = if Real.abs c1r < fpmin then fpmin else c1r
-          val h1 = h * d1 * c1
-          (* odd step *)
-          val aa2 = ~(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
-          val d2r = 1.0 + aa2 * d1
-          val d2 = 1.0 / (if Real.abs d2r < fpmin then fpmin else d2r)
-          val c2r = 1.0 + aa2 / c1
-          val c2 = if Real.abs c2r < fpmin then fpmin else c2r
-          val del = d2 * c2
-          val h2 = h1 * del
+          val an = numerator m
+          val bn = denominator m
+          val d' = 1.0 / guard (bn + an * d)
+          val c' = guard (bn + an / c)
+          val del = c' * d'
+          val f' = f * del
         in
-          if finished (Real.abs (del - 1.0) < eps, h2, n, limit) then h2
-          else go (n + 1.0, m + 1.0, c2, d2, h2)
+          if finished (Real.abs (del - 1.0) < eps, f', n, limit) then f'
+          else go (n + 1.0, m + 1.0, c', d', f')
         end
+      val f0 = guard (a * (dist + 1.0) / (a + 1.0))
     in
-      go (0.0, 1.0, c0, d0, d0)
+      a / go (0.0, 1.0, f0, 0.0, f0)
     end
+
+  (* x^a (1-x)^b / B(a,b).  For large a and b, with d = a - (a+b) x, the exponent is written as
+     a (ln (1 - d/a) + d/a) + b (ln (1 + d/b) - d/b), which does not cancel. *)
+  fun betaPrefix (a, b, x) =
+    let
+      val s = a + b
+      val y = 1.0 - x
+    in
+      if a >= 10.0 andalso b >= 10.0 then
+        let val d = betaDist (a, b, x)
+        in
+          Math.sqrt (a / s * b / (2.0 * pi))
+          * Math.exp (a * lnMinus (x / a * s, ~d / a) + b * lnMinus (y / b * s, d / b)
+                      + (lgammaCorr s - lgammaCorr a - lgammaCorr b))
+        end
+      else
+        let
+          val lnX = if x <= 0.5 then Math.ln x else log1p (~y)
+          val lnY = if x <= 0.5 then log1p (~x) else Math.ln y
+        in Math.exp (a * lnX + b * lnY - lbeta (a, b)) end
+    end
+
+  (* I_x(a,b), 0 < x < 1, where an argument is NaN or a shape is infinite, which
+     the expansion cannot take: all the mass is at 1 for a = inf, and at 0 for
+     b = inf; NaN if both are infinite. *)
+  fun betaLimit (a, b, x) =
+    if Real.isNan x orelse Real.isNan a orelse Real.isNan b then x + a + b
+    else if Real.isFinite b then 0.0
+    else if Real.isFinite a then 1.0
+    else a - a
 
   fun betaInc (a, b, x) =
     if a <= 0.0 orelse b <= 0.0 then raise Domain
     else if x < 0.0 orelse x > 1.0 then raise Domain
     else if Real.== (x, 0.0) then 0.0
     else if Real.== (x, 1.0) then 1.0
+    else if not (Real.isFinite a andalso Real.isFinite b) orelse Real.isNan x then
+      betaLimit (a, b, x)
     else
       let
-        val lbt = lgamma (a + b) - lgamma a - lgamma b
-                  + a * Math.ln x + b * Math.ln (1.0 - x)
-        val bt = Math.exp lbt
+        val bt = betaPrefix (a, b, x)
       in
         if x < (a + 1.0) / (a + b + 2.0) then
           bt * betaCF (a, b, x) / a
